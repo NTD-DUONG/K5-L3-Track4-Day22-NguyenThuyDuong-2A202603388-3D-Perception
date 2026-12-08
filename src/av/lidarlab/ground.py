@@ -108,8 +108,61 @@ def ransac_ground(xyz, iters: int = 100, dist: float = 0.15, seed=1, max_range: 
     Returns:
         dict ``{normal [a, b, c], d, inliers (count of best RANSAC plane), candidates (m), height (n,) float32}``.
     """
-    # TODO 2: write your code here (see README).
-    raise NotImplementedError("TODO 2")
+    p = np.asarray(xyz, dtype=np.float32).reshape(-1, 3)
+    pd = p.astype(np.float64)
+    near = np.flatnonzero(pd[:, 0] ** 2 + pd[:, 1] ** 2 <= max_range ** 2)
+    stride = max(1, len(near) // sample)
+    candidates = pd[near[::stride]]
+    m = len(candidates)
+
+    best_plane = None
+    best_mask = np.zeros(m, dtype=bool)
+    best_count = 0
+    rng = np.random.default_rng(seed)
+    if m >= 3:
+        for _ in range(int(iters)):
+            ids = rng.choice(m, size=3, replace=False)
+            p0, p1, p2 = candidates[ids]
+            normal = np.cross(p1 - p0, p2 - p0)
+            length = np.linalg.norm(normal)
+            if length < 1e-9:
+                continue
+            normal /= length
+            if normal[2] < 0:
+                normal = -normal
+            if normal[2] < min_normal_z:
+                continue
+            d0 = -float(normal @ p0)
+            mask = np.abs(candidates @ normal + d0) <= dist
+            count = int(mask.sum())
+            if count > best_count:
+                best_count = count
+                best_mask = mask
+                best_plane = (normal.copy(), d0)
+
+    if best_plane is None:
+        z0 = float(np.percentile(candidates[:, 2], 5)) if m else 0.0
+        normal = np.array([0.0, 0.0, 1.0])
+        d0 = -z0
+        best_count = 0
+        best_mask = np.zeros(m, dtype=bool)
+    else:
+        normal, d0 = best_plane
+
+    if int(best_mask.sum()) >= 3:
+        q = candidates[best_mask]
+        A = np.column_stack((q[:, 0], q[:, 1], np.ones(len(q))))
+        coeff, *_ = np.linalg.lstsq(A, q[:, 2], rcond=None)
+        px, py, pz = coeff
+        length = math.sqrt(px * px + py * py + 1.0)
+        refit_normal = np.array([-px, -py, 1.0]) / length
+        if refit_normal[2] >= min_normal_z:
+            normal = refit_normal
+            d0 = -float(pz) / length
+
+    height = (pd @ normal + d0).astype(np.float32)
+    return {"normal": normal.tolist(), "d": float(d0), "inliers": best_count,
+            "candidates": m, "height": height}
 
 
 def plane_z(g, x, y):
